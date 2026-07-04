@@ -248,9 +248,10 @@ csv/seed_interview_questions_clean.csv
 # Output Images
 
 The repository includes the following generated visual outputs in the outputimages folder:
-
-![Final cleaning output](outputimages/finalcleaningoutput1.png)
+![LeetCode output](outputimages/LeetcodeOutput.png)
 
 ![Interview questions output](outputimages/InterviewQuestionsoutput.png)
 
-![LeetCode output](outputimages/LeetcodeOutput.png)
+![Final cleaning output](outputimages/finalcleaningoutput1.png)
+
+![Final cleaning output](outputimages/finalcleaningoutput2.png)
