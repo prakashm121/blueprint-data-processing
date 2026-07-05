@@ -6,6 +6,7 @@ CSV_DIR = "csv"
 def get_path(filename):
     return os.path.join(CSV_DIR, filename)
 
+
 def safe_read_file(file_path):
     """
     Detects xlsx vs csv and loads safely, strips whitespace from all headers.
@@ -29,7 +30,9 @@ def safe_read_file(file_path):
 
 def find_large_interview_file():
     """
-    Looks for Interview_Questions.xlsx first, then scans the csv/ dir.
+    Looks for Interview_Questions.xlsx first, then scans csv/ for any file
+    whose name contains both 'interview' and 'question' (case-insensitive),
+    skipping generated/seed files.
     """
     direct_path = get_path("Interview_Questions.xlsx")
     if os.path.exists(direct_path):
@@ -42,7 +45,8 @@ def find_large_interview_file():
     for f in os.listdir(CSV_DIR):
         f_lower = f.lower()
         if "interview" in f_lower and "question" in f_lower:
-            if f_lower.endswith(".csv") or f_lower.endswith(".xlsx") or f_lower.endswith(".xls"):
+            if f_lower.endswith((".csv", ".xlsx", ".xls")):
+                # Skip auto-generated / seed files
                 if not any(k in f_lower for k in ["full_", "seed_", "coding_"]):
                     return get_path(f)
     return None
@@ -50,11 +54,11 @@ def find_large_interview_file():
 
 def standardize_columns(df, custom_mappings, default_role="Software Engineer"):
     """
-    Renames columns and ensures the final df has:
+    Renames source columns to the standard schema:
       title, body, role, category, difficulty, skill
 
-    'skill' is the sub-topic column (e.g. Python, React, PostgreSQL).
-    It defaults to empty string when the source has no equivalent column.
+    'skill' holds the sub-topic value (e.g. Python, React, PostgreSQL).
+    Falls back to empty string when the source has no equivalent column.
     """
     df.columns = df.columns.str.strip()
     col_map_lower = {c.lower(): c for c in df.columns}
@@ -71,18 +75,12 @@ def standardize_columns(df, custom_mappings, default_role="Software Engineer"):
     # title
     if 'title' not in df.columns:
         q_cols = [c for c in df.columns if 'question' in c.lower()]
-        if q_cols:
-            df = df.rename(columns={q_cols[0]: 'title'})
-        else:
-            df['title'] = ""
+        df = df.rename(columns={q_cols[0]: 'title'}) if q_cols else df.assign(title="")
 
     # body
     if 'body' not in df.columns:
         a_cols = [c for c in df.columns if 'answer' in c.lower() or 'body' in c.lower()]
-        if a_cols:
-            df = df.rename(columns={a_cols[0]: 'body'})
-        else:
-            df['body'] = "No answer provided."
+        df = df.rename(columns={a_cols[0]: 'body'}) if a_cols else df.assign(body="No answer provided.")
 
     # role
     if 'role' not in df.columns:
@@ -91,25 +89,118 @@ def standardize_columns(df, custom_mappings, default_role="Software Engineer"):
     # category
     if 'category' not in df.columns:
         cat_cols = [c for c in df.columns if 'category' in c.lower() or 'topic' in c.lower()]
-        if cat_cols:
-            df = df.rename(columns={cat_cols[0]: 'category'})
-        else:
-            df['category'] = "Technical"
+        df = df.rename(columns={cat_cols[0]: 'category'}) if cat_cols else df.assign(category="Technical")
 
     # difficulty
     if 'difficulty' not in df.columns:
         diff_cols = [c for c in df.columns if 'difficulty' in c.lower() or 'level' in c.lower()]
-        if diff_cols:
-            df = df.rename(columns={diff_cols[0]: 'difficulty'})
-        else:
-            df['difficulty'] = "Medium"
+        df = df.rename(columns={diff_cols[0]: 'difficulty'}) if diff_cols else df.assign(difficulty="Medium")
 
-    # skill  ← NEW: sub-topic column preserved from source
+    # skill
     if 'skill' not in df.columns:
         df['skill'] = ""
 
     return df[['title', 'body', 'role', 'category', 'difficulty', 'skill']]
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# VALID CATEGORIES — single source of truth used by map_category()
+# ─────────────────────────────────────────────────────────────────────────────
+VALID_CATEGORIES = [
+    "AI & ML", "Backend", "Behavioral", "Blockchain", "Core Subjects",
+    "DSA", "Data Analytics & BI", "Database", "DevOps", "Emerging Tech",
+    "Frontend", "Programming Languages", "Security & Networking",
+    "System Design", "Testing & QA", "UI/UX & Design",
+]
+
+
+def map_category(cat):
+    """
+    Normalises any raw category string from any source file into one of the
+    VALID_CATEGORIES.  Returns 'Technical' only as a last resort.
+    """
+    c = str(cat).strip().lower()
+
+    # 1. Exact case-insensitive match — handles already-clean values
+    for vc in VALID_CATEGORIES:
+        if c == vc.lower():
+            return vc
+
+    # 2. System Design  (check before generic 'design' rule below)
+    if "system de" in c or "systems de" in c:
+        return "System Design"
+
+    # 3. Frontend
+    if "front-end" in c or "front end" in c or "web dev" in c:
+        return "Frontend"
+
+    # 4. Backend
+    if any(x in c for x in ("back-end", "back end", "full-stack",
+                              "full stack", "distributed system", "web & api")):
+        return "Backend"
+
+    # 5. AI & ML  (long phrases before short 'ai' guard)
+    if any(x in c for x in ("machine le", "deep learn", "data science",
+                              "artificial intell", "data engineering")):
+        return "AI & ML"
+    if c in ("ai", "ai & ml"):
+        return "AI & ML"
+
+    # 6. DSA
+    if "data struct" in c or "algorithm" in c:
+        return "DSA"
+
+    # 7. Security & Networking
+    if any(x in c for x in ("securit", "network", "cyber")):
+        return "Security & Networking"
+
+    # 8. DevOps
+    if any(x in c for x in ("devops", "version control", "tools & ecosystem")):
+        return "DevOps"
+
+    # 9. Database
+    if "database" in c or "data eng" in c:
+        return "Database"
+
+    # 10. Programming Languages
+    if any(x in c for x in ("language", "general program", "low-level")):
+        return "Programming Languages"
+
+    # 11. Data Analytics & BI
+    if any(x in c for x in ("analytic", "business intell")):
+        return "Data Analytics & BI"
+    if c in ("bi", "data analytics & bi"):
+        return "Data Analytics & BI"
+
+    # 12. Testing & QA
+    if any(x in c for x in ("test", "quality assur")):
+        return "Testing & QA"
+    if c == "qa":
+        return "Testing & QA"
+
+    # 13. UI/UX & Design  (after System Design check)
+    if any(x in c for x in ("ui/ux", "ui & ux", " ux", "ux ")):
+        return "UI/UX & Design"
+    if c in ("ux", "ui/ux & design"):
+        return "UI/UX & Design"
+
+    # 14. Core Subjects
+    if any(x in c for x in ("core", "mandatory", "operating system")):
+        return "Core Subjects"
+    if c == "os":
+        return "Core Subjects"
+
+    # 15. Emerging Tech
+    if any(x in c for x in ("emerging", "blockchain", "web3", "ar", "vr", "iot")):
+        return "Emerging Tech"
+
+    # 16. Fallback
+    return "Technical"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# REFINE FUNCTIONS
+# ─────────────────────────────────────────────────────────────────────────────
 
 def refine_quiz_questions():
     print("--- 1. Refining Practice Quiz (MCQ) Data ---")
@@ -138,11 +229,14 @@ def refine_interview_questions():
     print("--- 2. Refining Question Bank (Open-ended) Data ---")
     dataframes = []
 
-    # ── 1. Software Questions (optional file) ────────────────────────────────
-    path_sw = get_path("Software_Questions.csv")
-    if os.path.exists(path_sw):
+    # ── 1. Software Questions CSV ─────────────────────────────────────────────
+    # Supports both "Software Questions.csv" (space) and "Software_Questions.csv"
+    sw_candidates = ["Software Questions.csv", "Software_Questions.csv"]
+    path_sw = next((get_path(n) for n in sw_candidates if os.path.exists(get_path(n))), None)
+
+    if path_sw:
         df_sw = safe_read_file(path_sw)
-        print(f"   Software_Questions.csv → {len(df_sw)} rows")
+        print(f"   {os.path.basename(path_sw)} → {len(df_sw)} rows")
         df_sw = standardize_columns(df_sw, {
             "title":      ["Question"],
             "body":       ["Answer"],
@@ -152,7 +246,7 @@ def refine_interview_questions():
         }, default_role="Software Engineer")
         dataframes.append(df_sw)
     else:
-        print("   Skipping: 'Software_Questions.csv' not found (optional).")
+        print("   Skipping: 'Software Questions.csv' not found (optional).")
 
     # ── 2. Data Science Concepts ──────────────────────────────────────────────
     path_ds = get_path("1170_data_science_concepts.csv")
@@ -163,7 +257,6 @@ def refine_interview_questions():
             "title": ["Question"],
             "body":  ["Answer"],
         }, default_role="Data Scientist")
-        # All rows are AI/ML concepts — set consistent category & skill
         df_ds['category'] = 'AI & ML'
         df_ds['skill']    = 'Data Science Concepts'
         dataframes.append(df_ds)
@@ -180,7 +273,7 @@ def refine_interview_questions():
             "body":       ["Expected Answer", "Answer"],
             "category":   ["Category"],
             "difficulty": ["Level", "Difficulty"],
-            "skill":      ["Skill", "Sub-topic", "Topic"],   # ← PRESERVED
+            "skill":      ["Skill", "Sub-topic", "Topic"],
         }, default_role="Software Engineer")
         dataframes.append(df_excel)
     else:
@@ -196,14 +289,12 @@ def refine_interview_questions():
             "category":   ["category"],
             "difficulty": ["difficulty"],
         }, default_role="Data Scientist")
-        # category values here are Machine Learning / Deep Learning / Data Science
-        # → clean script will collapse them into 'AI & ML'
         df_bank['body'] = "No answer provided."
         dataframes.append(df_bank)
     else:
         print("   Skipping: 'coding_interview_question_bank.csv' not found.")
 
-    # ── 5. Full Interview Questions Dataset ──────────────────────────────────
+    # ── 5. Full Interview Questions Dataset ───────────────────────────────────
     path_full = get_path("full_interview_questions_dataset.csv")
     if os.path.exists(path_full):
         df_full = safe_read_file(path_full)
@@ -233,18 +324,27 @@ def refine_interview_questions():
     if dropped:
         print(f"Dropped {dropped} rows with missing question title.")
 
+    # Fill missing body answers
+    master_df['body'] = master_df['body'].fillna('No answer provided.')
+    master_df['body'] = master_df['body'].replace('', 'No answer provided.')
+
     # Standardize common fields
     master_df['source']     = 'curated'
     master_df['difficulty'] = master_df['difficulty'].fillna('Medium').astype(str).str.strip().str.capitalize()
     master_df['role']       = master_df['role'].fillna('General').astype(str).str.strip().str.title()
-    master_df['category']   = master_df['category'].fillna('Technical').astype(str).str.strip()
     master_df['skill']      = master_df['skill'].fillna('').astype(str).str.strip()
+
+    # ── Apply unified category mapping ────────────────────────────────────────
+    master_df['category'] = master_df['category'].fillna('Technical').astype(str).str.strip()
+    master_df['category'] = master_df['category'].apply(map_category)
 
     output_path = get_path("seed_interview_questions.csv")
     master_df.to_csv(output_path, index=False, encoding='utf-8')
+
     print(f"\n✅ Saved → {output_path}  ({len(master_df)} rows)")
     print("\nCategory breakdown:")
     print(master_df['category'].value_counts().to_string())
+    print("\nRun 'python clean_seed_interview_questions.py' next.")
 
 
 if __name__ == "__main__":
